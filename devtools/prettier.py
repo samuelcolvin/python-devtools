@@ -1,16 +1,18 @@
 import ast
 import io
 import os
+from bisect import bisect_left
 from collections import OrderedDict
-from collections.abc import Callable, Generator, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from functools import cache
-from typing import TYPE_CHECKING, Any, TextIO, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, TextIO, cast
 
 from .utils import DataClassType, LaxMapping, SQLAlchemyClassType, auto_highlight, env_true
 
 if TYPE_CHECKING:
     from pygments.formatters import Terminal256Formatter
     from pygments.lexer import Lexer
+    from pygments.token import _TokenType  # pyright: ignore[reportPrivateUsage]
 
 try:
     from sqlalchemy import inspect as sa_inspect
@@ -52,6 +54,126 @@ def get_pygments() -> 'tuple[Any, Lexer, Terminal256Formatter[str]] | None':
         return pygments, lexer, formatter
 
 
+class _WrappedRepr(NamedTuple):
+    """Each chunk maps displayed characters back to offsets in the original repr."""
+
+    display_start: int
+    display_end: int
+    source: str
+    chunks: list[tuple[int, Sequence[int]]]
+
+
+_WRAP_WHITESPACE = str.maketrans('\t\n\v\f\r', '     ')
+
+
+def _tab_offsets(line: str, start: int) -> Iterator[int]:
+    column = 0
+    for offset, char in enumerate(line, start):
+        width = 8 - column % 8 if char == '\t' else 1
+        for _ in range(width):
+            yield offset
+        column = 0 if char in '\r\n' else column + width
+
+
+def _normalise_newlines(text: str) -> str:
+    return text.replace('\r\n', '\n').replace('\r', '\n')
+
+
+def _lexical_text(display: str) -> tuple[str, Sequence[int]]:
+    if '\r' not in display:
+        return display, range(len(display))
+
+    # Match Pygments' preprocessing without dropping either displayed character of CRLF.
+    offsets: list[int] = []
+    offset = -1
+    previous = ''
+    for char in display:
+        if not (previous == '\r' and char == '\n'):
+            offset += 1
+        offsets.append(offset)
+        previous = char
+    return _normalise_newlines(display), offsets
+
+
+class _HighlightStream(io.StringIO):
+    """Keep soft wrap positions for this call; they affect layout but not Python syntax."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.wrapped: list[_WrappedRepr] = []
+
+    def record_wrap(self, start: int, lines: list[tuple[str, list[str]]], indent: int) -> None:
+        if not any(len(parts) > 1 for _, parts in lines):
+            return
+        chunks: list[tuple[int, Sequence[int]]] = []
+        source_parts: list[str] = []
+        source_offset = 0
+        display_offset = start
+        for line, parts in lines:
+            # Match contiguous textwrap chunks; spaces dropped at a wrap have no display position.
+            expanded = line.expandtabs().translate(_WRAP_WHITESPACE)
+            offsets: Sequence[int]
+            if '\t' in line:
+                offsets = list(_tab_offsets(line, source_offset))
+            else:
+                offsets = range(source_offset, source_offset + len(expanded))
+            end = 0
+            for part in parts:
+                begin = expanded.find(part, end)
+                if begin < 0:
+                    return
+                end = begin + len(part)
+                chunks.append((display_offset + indent, offsets[begin:end]))
+                display_offset += indent + len(part) + 1
+            line = _normalise_newlines(line)
+            source_parts.append(line)
+            source_offset += len(line)
+        self.wrapped.append(_WrappedRepr(start, display_offset, ''.join(source_parts), chunks))
+
+    def tokens(self, display: str, lexer: 'Lexer') -> Iterator[tuple['_TokenType', str]]:
+        from pygments.token import Text
+
+        source: list[str] = []
+        pieces: list[tuple[int, int, Sequence[int]]] = []
+        source_end = 0
+        display_end = 0
+        for wrapped in self.wrapped:
+            before, offsets = _lexical_text(display[display_end : wrapped.display_start])
+            separator = '' if wrapped.source.endswith('\n') else '\n'
+            source.extend((before, wrapped.source, separator))
+            pieces.append((display_end, source_end, offsets))
+            body_start = source_end + len(before)
+            pieces.extend((offset, body_start, indices) for offset, indices in wrapped.chunks)
+            source_end = body_start + len(wrapped.source) + len(separator)
+            display_end = wrapped.display_end
+        tail, offsets = _lexical_text(display[display_end:])
+        source.extend((tail, '\n'))
+        pieces.append((display_end, source_end, offsets))
+
+        # Lex original tokens before projecting them onto the unchanged display.
+        tokens = iter(lexer.get_tokens_unprocessed(''.join(source)))
+        token = next(tokens, None)
+        display_end = 0
+        for display_start, source_start, offsets in pieces:
+            if display_start > display_end:
+                yield Text, display[display_end:display_start]
+            index = 0
+            while index < len(offsets):
+                position = source_start + offsets[index]
+                while token is not None and token[0] + len(token[2]) <= position:
+                    token = next(tokens, None)
+                if token is None:
+                    style, end = Text, len(offsets)
+                elif position < token[0]:
+                    style, end = Text, bisect_left(offsets, token[0] - source_start, lo=index)
+                else:
+                    style = token[1]
+                    end = bisect_left(offsets, token[0] + len(token[2]) - source_start, lo=index)
+                yield style, display[display_start + index : display_start + end]
+                index = end
+            display_end = display_start + len(offsets)
+
+
 # common generator types (this is not exhaustive: things like chain are not include to avoid the import)
 generator_types = Generator, map, filter, zip, enumerate
 
@@ -90,16 +212,19 @@ class PrettyFormat:
     def __call__(self, value: Any, *, indent: int = 0, indent_first: bool = False, highlight: bool = False) -> str:
         # save and restore the stream so `pformat` can be called from inside a `__repr__` without clobbering
         # the output of the outer call, see #162
+        pyg = get_pygments() if highlight else None
         previous_stream = self._stream
-        self._stream = io.StringIO()
+        stream = _HighlightStream() if pyg else io.StringIO()
+        self._stream = stream
         try:
             self._format(value, indent_current=indent, indent_first=indent_first)
-            s = self._stream.getvalue()
+            s = stream.getvalue()
         finally:
             self._stream = previous_stream
-        pyg = get_pygments()
-        if highlight and pyg:
+        if pyg:
             pygments, pyg_lexer, pyg_formatter = pyg
+            if isinstance(stream, _HighlightStream) and stream.wrapped:
+                return pygments.format(stream.tokens(s, pyg_lexer), pyg_formatter).rstrip('\n')
             # apparently highlight adds a trailing new line we don't want
             s = pygments.highlight(s, lexer=pyg_lexer, formatter=pyg_formatter).rstrip('\n')
         return s
@@ -290,11 +415,19 @@ class PrettyFormat:
 
             from textwrap import wrap
 
+            stream = self._stream
+            recorder = stream if isinstance(stream, _HighlightStream) else None
+            highlighted_lines: list[tuple[str, list[str]]] | None = [] if recorder is not None else None
+            body_start = stream.tell() if highlighted_lines is not None else 0
             for line in lines:
                 sub_lines = wrap(line, wrap_at)
+                if highlighted_lines is not None:
+                    highlighted_lines.append((line, sub_lines))
                 for sline in sub_lines:
-                    self._stream.write(prefix + sline + '\n')
-            self._stream.write(indent_current * self._c + ')')
+                    stream.write(prefix + sline + '\n')
+            if recorder is not None and highlighted_lines is not None:
+                recorder.record_wrap(body_start, highlighted_lines, len(prefix))
+            stream.write(indent_current * self._c + ')')
         else:
             self._stream.write(value_repr)
 

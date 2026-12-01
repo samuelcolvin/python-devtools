@@ -1,8 +1,9 @@
 import ast
 import os
+import re
 import string
 from collections import Counter, OrderedDict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from importlib.util import find_spec
 from typing import Any, ClassVar, NamedTuple, cast
@@ -85,6 +86,126 @@ def test_colours():
     assert v.startswith('\x1b'), repr(v)
     v2 = strip_ansi(v)
     assert v2 == pformat({1: 2, 3: 4}), repr(v2)
+
+
+def _colours_for(rendered: str, fragment: str) -> list[str]:
+    text: list[str] = []
+    colours: list[str] = []
+    colour = ''
+    for part in re.split(r'(\x1b\[[\d;]*m)', rendered):
+        if part.startswith('\x1b['):
+            colour = part
+        else:
+            text.append(part)
+            colours.extend([colour] * len(part))
+    start = ''.join(text).index(fragment)
+    return colours[start : start + len(fragment)]
+
+
+@pytest.mark.parametrize(
+    'source,width,plain,fragments',
+    [
+        (
+            "['alpha word beta', 'end']",
+            19,
+            "(\n    ['alpha word\n    beta', 'end']\n)",
+            ('alpha word', 'beta', 'end', ','),
+        ),
+        (r"'ab\'XYZ'", 8, "(\n    'ab\\\n    'XYZ\n    '\n)", ('ab', 'XYZ')),
+        ('NotImplemented', 12, '(\n    NotImple\n    mented\n)', ('NotImple', 'mented')),
+        (
+            "['one\t two      three', 42]",
+            16,
+            "(\n    ['one    two\n    three', 42]\n)",
+            ('one', 'two', 'three', '42'),
+        ),
+        (
+            "['''alpha word beta\nnext line tail''', 42]",
+            19,
+            "(\n    ['''alpha word\n    beta\n    next line\n    tail''', 42]\n)",
+            ('alpha word', 'beta', 'next line', 'tail', '42'),
+        ),
+        (
+            "'alpha word beta\r\npass\r'last item here'\r\n",
+            15,
+            "(\n    'alpha word\n    beta\n    pass\n    'last item\n    here'\n)",
+            ('alpha word', 'beta', 'pass', 'last item', 'here'),
+        ),
+    ],
+)
+def test_wrapped_repr_colours(source: str, width: int, plain: str, fragments: tuple[str, ...]):
+    class RawRepr:
+        def __repr__(self) -> str:
+            return source
+
+    from pygments import highlight
+    from pygments.formatters import Terminal256Formatter
+    from pygments.lexer import Lexer
+    from pygments.lexers import PythonLexer  # pyright: ignore[reportUnknownVariableType]
+
+    terminal: Terminal256Formatter[str] = Terminal256Formatter(style='vim')
+    expected = highlight(source, cast('Lexer', PythonLexer()), terminal)
+    formatter = PrettyFormat(width=width, simple_cutoff=0)
+    actual = formatter(RawRepr(), highlight=True)
+    assert strip_ansi(actual) == formatter(RawRepr()) == plain
+    for fragment in fragments:
+        assert _colours_for(actual, fragment) == _colours_for(expected, fragment), fragment
+    if '\t' in source:
+        assert set(_colours_for(actual, 'one    two')) == set(_colours_for(expected, 'one'))
+
+
+def test_wrapped_repr_colours_reentrant():
+    formatter = PrettyFormat(width=19)
+    inner_renderings: list[str] = []
+
+    class RawRepr:
+        def __repr__(self) -> str:
+            return "['alpha word beta', 'end']"
+
+    class Reentrant:
+        def __repr__(self) -> str:
+            inner_renderings.append(formatter(RawRepr(), highlight=True))
+            return "'outer word tail'"
+
+    value = [Reentrant(), RawRepr(), 42]
+    actual = formatter(value, highlight=True)
+    assert strip_ansi(actual) == formatter(value)
+    for rendered in (*inner_renderings, actual):
+        assert _colours_for(rendered, 'beta')[0] == _colours_for(rendered, 'end')[0]
+        assert _colours_for(rendered, 'beta')[0] == _colours_for(rendered, 'word')[0]
+    assert _colours_for(actual, 'tail')[0] == _colours_for(actual, 'outer')[0]
+    assert _colours_for(actual, '42') == _colours_for(formatter(42, highlight=True), '42')
+
+
+def test_wrapped_repr_colours_without_pygments(monkeypatch: pytest.MonkeyPatch):
+    class RawRepr:
+        def __repr__(self) -> str:
+            return "['alpha word beta', 'end']"
+
+    monkeypatch.setattr('devtools.prettier.get_pygments', lambda: None)
+    formatter = PrettyFormat(width=19)
+    assert formatter(RawRepr(), highlight=True) == formatter(RawRepr())
+
+
+@pytest.mark.parametrize('newline', ['\r', '\r\n'])
+def test_wrapped_repr_colours_neighbouring_line_endings(newline: str):
+    class RawRepr:
+        def __repr__(self) -> str:
+            return "['alpha beta gamma', 'end']"
+
+    class Neighbours:
+        def __pretty__(self, fmt: Callable[[Any], Any], **kwargs: Any) -> Iterator[Any]:
+            yield f'# comment{newline}True\n'
+            yield fmt(RawRepr())
+            yield f"\n'quoted\\{newline}tail'\nnext"
+
+    value = Neighbours()
+    narrow = PrettyFormat(width=19)
+    actual = narrow(value, highlight=True)
+    expected = PrettyFormat(width=120)(value, highlight=True)
+    assert strip_ansi(actual) == narrow(value)
+    for fragment in ('True', 'tail', 'next'):
+        assert _colours_for(actual, fragment) == _colours_for(expected, fragment), fragment
 
 
 def test_list():

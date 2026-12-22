@@ -118,11 +118,13 @@ class PrettyFormat:
             from unittest.mock import _Call as MockCall  # pyright: ignore[reportPrivateUsage]
 
             if pretty_func.__class__.__name__ == 'method' and not isinstance(value, MockCall):
+                position = self._stream.tell()
                 try:
                     gen = pretty_func(fmt=fmt, skip_exc=SkipPretty)
                     self._render_pretty(gen, indent_current)
                 except SkipPretty:
-                    pass
+                    self._stream.seek(position)
+                    self._stream.truncate()
                 else:
                     return
 

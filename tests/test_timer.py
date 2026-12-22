@@ -6,7 +6,7 @@ from devtools import debug, timer
 from devtools.timer import Timer
 
 
-def test_simple(monkeypatch):
+def test_simple(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(timer, 'perf_counter', iter([1.0, 1.01]).__next__)
     f = io.StringIO()
     t = debug.timer(name='foobar', file=f)
@@ -15,7 +15,7 @@ def test_simple(monkeypatch):
     assert f.getvalue() == 'foobar: 0.010s elapsed\n'
 
 
-def test_multiple(monkeypatch):
+def test_multiple(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(timer, 'perf_counter', iter([1.0, 1.001, 2.0, 2.002, 3.0, 3.003]).__next__)
     f = io.StringIO()
     t = Timer(file=f)
@@ -36,7 +36,7 @@ def test_unfinished():
     assert str(t.results[0]) == '-1.000s elapsed'
 
 
-def test_multiple_not_verbose(monkeypatch):
+def test_multiple_not_verbose(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(timer, 'perf_counter', iter([1.0, 1.01, 2.0, 2.02, 3.0, 3.03]).__next__)
     f = io.StringIO()
     t = Timer(file=f)
@@ -52,7 +52,7 @@ def test_multiple_not_verbose(monkeypatch):
     )
 
 
-def test_unfinished_summary(monkeypatch):
+def test_unfinished_summary(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(timer, 'perf_counter', iter([1.0, 1.0]).__next__)
     f = io.StringIO()
     t = Timer(file=f).start()

@@ -1,38 +1,33 @@
 import io
-import re
-import sys
-from time import sleep
 
 import pytest
 
-from devtools import debug
+from devtools import debug, timer
 from devtools.timer import Timer
 
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='not on linux')
-def test_simple():
+def test_simple(monkeypatch):
+    monkeypatch.setattr(timer, 'perf_counter', iter([1.0, 1.01]).__next__)
     f = io.StringIO()
     t = debug.timer(name='foobar', file=f)
     with t:
-        sleep(0.01)
-    v = f.getvalue()
-    assert re.fullmatch(r'foobar: 0\.01[012]s elapsed\n', v)
+        pass
+    assert f.getvalue() == 'foobar: 0.010s elapsed\n'
 
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='not on linux')
-def test_multiple():
+def test_multiple(monkeypatch):
+    monkeypatch.setattr(timer, 'perf_counter', iter([1.0, 1.001, 2.0, 2.002, 3.0, 3.003]).__next__)
     f = io.StringIO()
     t = Timer(file=f)
     for i in [0.001, 0.002, 0.003]:
         with t(str(i)):
-            sleep(i)
+            pass
     t.summary()
-    v = f.getvalue()
-    assert re.sub(r'0\.00\d', '0.00X', v) == (
-        '0.00X: 0.00Xs elapsed\n'
-        '0.00X: 0.00Xs elapsed\n'
-        '0.00X: 0.00Xs elapsed\n'
-        '3 times: mean=0.00Xs stdev=0.00Xs min=0.00Xs max=0.00Xs\n'
+    assert f.getvalue() == (
+        '0.001: 0.001s elapsed\n'
+        '0.002: 0.002s elapsed\n'
+        '0.003: 0.003s elapsed\n'
+        '3 times: mean=0.002s stdev=0.001s min=0.001s max=0.003s\n'
     )
 
 
@@ -41,16 +36,15 @@ def test_unfinished():
     assert str(t.results[0]) == '-1.000s elapsed'
 
 
-@pytest.mark.skipif(sys.platform != 'linux', reason='not on linux')
-def test_multiple_not_verbose():
+def test_multiple_not_verbose(monkeypatch):
+    monkeypatch.setattr(timer, 'perf_counter', iter([1.0, 1.01, 2.0, 2.02, 3.0, 3.03]).__next__)
     f = io.StringIO()
     t = Timer(file=f)
-    for i in [0.01, 0.02, 0.03]:
+    for _ in range(3):
         with t(verbose=False):
-            sleep(i)
+            pass
     t.summary(True)
-    v = re.sub('[123]s', '0s', f.getvalue())
-    assert v == (
+    assert f.getvalue() == (
         '    0.010s elapsed\n'
         '    0.020s elapsed\n'
         '    0.030s elapsed\n'
@@ -58,7 +52,8 @@ def test_multiple_not_verbose():
     )
 
 
-def test_unfinished_summary():
+def test_unfinished_summary(monkeypatch):
+    monkeypatch.setattr(timer, 'perf_counter', iter([1.0, 1.0]).__next__)
     f = io.StringIO()
     t = Timer(file=f).start()
     t.summary()

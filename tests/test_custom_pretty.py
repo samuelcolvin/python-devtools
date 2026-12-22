@@ -85,3 +85,29 @@ def test_pydantic_pretty():
 
     assert pformat(MyModel()) == 'MyModel(\n    foobar=1,\n)'
     assert pformat(MyModel) == "<class 'tests.test_custom_pretty.test_pydantic_pretty.<locals>.MyModel'>"
+
+
+@pytest.mark.parametrize('nested', [False, True])
+def test_skip_after_partial_output(nested: bool):
+    class Child:
+        def __pretty__(
+            self, fmt: Callable[[Any], Any], skip_exc: type[Exception], **kwargs: Any
+        ) -> Generator[Any, None, None]:
+            yield 'discard'
+            yield 1
+            yield fmt('detail')
+            raise skip_exc()
+
+        def __repr__(self) -> str:
+            return 'fallback'
+
+    class Parent:
+        def __pretty__(self, fmt: Callable[[Any], Any], **kwargs: Any) -> Generator[Any, None, None]:
+            yield 'prefix('
+            yield fmt(Child())
+            yield ')suffix'
+
+    if nested:
+        assert pformat(Parent()) == 'prefix(fallback)suffix'
+    else:
+        assert pformat(Child()) == 'fallback'

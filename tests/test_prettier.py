@@ -102,6 +102,13 @@ def test_max_list_length():
     assert PrettyFormat(max_list_length=1)([1, 2]) == '[\n    1,\n    ...,\n]'
 
 
+def test_max_list_length_below_simple_cutoff():
+    formatter = PrettyFormat(max_list_length=1, simple_cutoff=30)
+    assert formatter([[1, 2]]) == '[\n    [\n        1,\n        ...,\n    ],\n]'
+    assert '...' in formatter({'x': ([1, 2],)})
+    assert formatter([[1]]) == '[[1]]'
+
+
 def test_set():
     v = pformat(set(range(5)))
     assert v == ('{\n    0,\n    1,\n    2,\n    3,\n    4,\n}')

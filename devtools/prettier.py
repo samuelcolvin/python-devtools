@@ -139,7 +139,11 @@ class PrettyFormat:
                 return
 
         value_repr = repr(value)
-        if len(value_repr) <= self._simple_cutoff and not isinstance(value, generator_types):
+        if (
+            len(value_repr) <= self._simple_cutoff
+            and not isinstance(value, generator_types)
+            and not (self._max_list_length > 0 and self._has_long_list(value, set()))
+        ):
             self._stream.write(value_repr)
         else:
             indent_new = indent_current + self._indent_step
@@ -149,6 +153,20 @@ class PrettyFormat:
                     return
 
             self._format_raw(value, value_repr, indent_current, indent_new)
+
+    def _has_long_list(self, value: Any, seen: set[int]) -> bool:
+        if id(value) in seen:
+            return False
+        seen.add(id(value))
+        if isinstance(value, dict):
+            items = cast('dict[Any, Any]', value).values()
+        elif isinstance(value, (list, tuple)):
+            items = cast('list[Any] | tuple[Any, ...]', value)
+            if isinstance(value, list) and len(items) > self._max_list_length:
+                return True
+        else:
+            return False
+        return any(self._has_long_list(item, seen) for item in items)
 
     def _render_pretty(self, gen: Iterable[str | int | dict[str, Any]], indent: int) -> None:
         prefix = False

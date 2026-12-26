@@ -92,6 +92,16 @@ def test_list():
     assert v == ('[\n    0,\n    1,\n    2,\n    3,\n    4,\n    5,\n]')
 
 
+def test_max_list_length():
+    formatter = PrettyFormat(max_list_length=3)
+    assert formatter([1, 2, 3]) == '[1, 2, 3]'
+    assert formatter({'items': [1, 2, 3, 4, 5]}) == (
+        "{\n    'items': [\n        1,\n        2,\n        ...,\n        5,\n    ],\n}"
+    )
+    assert PrettyFormat(max_list_length=2)([1, 2, 3]) == '[\n    1,\n    ...,\n    3,\n]'
+    assert PrettyFormat(max_list_length=1)([1, 2]) == '[\n    1,\n    ...,\n]'
+
+
 def test_set():
     v = pformat(set(range(5)))
     assert v == ('{\n    0,\n    1,\n    2,\n    3,\n    4,\n}')

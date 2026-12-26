@@ -65,6 +65,7 @@ class PrettyFormat:
         simple_cutoff: int = 10,
         width: int = 120,
         yield_from_generators: bool = True,
+        max_list_length: int = 0,
     ):
         self._stream = io.StringIO()
         self._indent_step = indent_step
@@ -73,6 +74,7 @@ class PrettyFormat:
         self._repr_generators = not yield_from_generators
         self._simple_cutoff = simple_cutoff
         self._width = width
+        self._max_list_length = max_list_length
         self._type_lookup: list[tuple[Any, Callable[[Any, str, int, int], None]]] = [
             (dict, self._format_dict),
             ((str, bytes), self._format_str_bytes),
@@ -126,6 +128,16 @@ class PrettyFormat:
                 else:
                     return
 
+        if self._max_list_length > 0 and isinstance(value, list):
+            value = cast('list[Any]', value)
+            if len(value) > self._max_list_length:
+                head = (self._max_list_length + 1) // 2
+                tail = len(value) - self._max_list_length // 2
+                self._format_list_like(
+                    value[:head] + value[tail:], '', indent_current, indent_current + self._indent_step, split=head
+                )
+                return
+
         value_repr = repr(value)
         if len(value_repr) <= self._simple_cutoff and not isinstance(value, generator_types):
             self._stream.write(value_repr)
@@ -177,7 +189,12 @@ class PrettyFormat:
         self._stream.write(indent_current * self._c + close_)
 
     def _format_list_like(
-        self, value: list[Any] | tuple[Any, ...] | set[Any], _: str, indent_current: int, indent_new: int
+        self,
+        value: list[Any] | tuple[Any, ...] | set[Any],
+        _: str,
+        indent_current: int,
+        indent_new: int,
+        split: int = 0,
     ) -> None:
         open_, close_ = '(', ')'
         for t, *oc in PARENTHESES_LOOKUP:
@@ -186,9 +203,11 @@ class PrettyFormat:
                 break
 
         self._stream.write(open_ + '\n')
-        for v in value:
+        for i, v in enumerate(value, 1):
             self._format(v, indent_new, True)
             self._stream.write(',\n')
+            if i == split:
+                self._stream.write(indent_new * self._c + '...,\n')
         self._stream.write(indent_current * self._c + close_)
 
     def _format_tuples(self, value: tuple[Any, ...], value_repr: str, indent_current: int, indent_new: int) -> None:

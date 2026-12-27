@@ -144,6 +144,34 @@ def test_max_list_length_compact_cycle():
     assert PrettyFormat(max_list_length=1, simple_cutoff=30)(value) == "{'x': [1, 2], 'y': {...}}"
 
 
+def test_max_list_length_shared_mappings():
+    lookups = 0
+
+    class Node(Mapping[str, Any]):
+        def __init__(self, child: Any):
+            self.child = child
+
+        def __getitem__(self, key: str) -> Any:
+            nonlocal lookups
+            lookups += 1
+            return self.child
+
+        def __iter__(self) -> Iterator[str]:
+            return iter(['a', 'b'])
+
+        def __len__(self):
+            return 2
+
+        def __repr__(self):
+            return 'node'
+
+    node: Any = 1
+    for _ in range(10):
+        node = Node(node)
+    assert PrettyFormat(max_list_length=1)(node) == 'node'
+    assert lookups == 20
+
+
 def test_set():
     v = pformat(set(range(5)))
     assert v == ('{\n    0,\n    1,\n    2,\n    3,\n    4,\n}')

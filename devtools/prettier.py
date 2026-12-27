@@ -160,11 +160,15 @@ class PrettyFormat:
         `repr()` is safe then.
         """
         found = False
+        # holds the items, not just their ids, since an id can be reused once a temporary item is freed
+        checked: dict[int, Any] = {}
 
         def is_acyclic(item: Any, parents: tuple[int, ...]) -> bool:
             nonlocal found
             children: Iterable[Any]
             item_id = id(item)
+            if item_id in checked:
+                return True
             if isinstance(item, (list, tuple)):
                 children = cast('list[Any] | tuple[Any, ...]', item)
                 found = found or (isinstance(item, list) and len(children) > self._max_list_length)
@@ -174,7 +178,10 @@ class PrettyFormat:
                 return True
             if item_id in parents:
                 return False
-            return all(is_acyclic(child, (*parents, item_id)) for child in children)
+            if not all(is_acyclic(child, (*parents, item_id)) for child in children):
+                return False
+            checked[item_id] = item
+            return True
 
         return is_acyclic(value, ()) and found
 

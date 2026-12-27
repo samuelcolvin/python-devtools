@@ -15,6 +15,7 @@ pformat = PrettyFormat(
     indent_step=int(os.getenv('PY_DEVTOOLS_INDENT', '4')),
     simple_cutoff=int(os.getenv('PY_DEVTOOLS_SIMPLE_CUTOFF', '10')),
     width=int(os.getenv('PY_DEVTOOLS_WIDTH', '120')),
+    max_list_length=int(os.getenv('PY_DEVTOOLS_MAX_LIST_LENGTH', '0')),
     yield_from_generators=env_true('PY_DEVTOOLS_YIELD_FROM_GEN', True),
 )
 # required for type hinting because I (stupidly) added methods called `str`

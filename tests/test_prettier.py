@@ -2,7 +2,7 @@ import ast
 import os
 import string
 from collections import Counter, OrderedDict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from importlib.util import find_spec
 from typing import Any, ClassVar, NamedTuple, cast
@@ -90,6 +90,86 @@ def test_colours():
 def test_list():
     v = pformat(list(range(6)))
     assert v == ('[\n    0,\n    1,\n    2,\n    3,\n    4,\n    5,\n]')
+
+
+def test_max_list_length():
+    formatter = PrettyFormat(max_list_length=3)
+    assert formatter([1, 2, 3]) == '[1, 2, 3]'
+    assert formatter({'items': [1, 2, 3, 4, 5]}) == (
+        "{\n    'items': [\n        1,\n        2,\n        ...,\n        5,\n    ],\n}"
+    )
+    assert PrettyFormat(max_list_length=2)([1, 2, 3]) == '[\n    1,\n    ...,\n    3,\n]'
+    assert PrettyFormat(max_list_length=1)([1, 2]) == '[\n    1,\n    ...,\n]'
+
+
+def test_max_list_length_below_simple_cutoff():
+    formatter = PrettyFormat(max_list_length=1, simple_cutoff=30)
+    assert formatter([[1, 2]]) == '[\n    [\n        1,\n        ...,\n    ],\n]'
+    assert formatter({'x': ([1, 2],)}) == (
+        "{\n    'x': (\n        [\n            1,\n            ...,\n        ],\n    ),\n}"
+    )
+    assert formatter([[1]]) == '[[1]]'
+
+
+def test_max_list_length_compact_mapping():
+    class CompactMapping(Mapping[str, list[int]]):
+        def __getitem__(self, key: str) -> list[int]:
+            return {'x': [1, 2]}[key]
+
+        def __iter__(self) -> Iterator[str]:
+            return iter(['x'])
+
+        def __len__(self):
+            return 1
+
+        def __repr__(self):
+            return 'compact'
+
+    assert PrettyFormat(max_list_length=1)(CompactMapping()) == (
+        "<CompactMapping({\n    'x': [\n        1,\n        ...,\n    ],\n})>"
+    )
+
+
+def test_max_list_length_overridden_dict_values():
+    class CustomDict(dict[str, int]):
+        def values(self) -> Any:
+            raise RuntimeError('values should not be called')
+
+    assert PrettyFormat(max_list_length=1)(CustomDict(x=1)) == "{'x': 1}"
+
+
+def test_max_list_length_compact_cycle():
+    value: dict[str, Any] = {'x': [1, 2]}
+    value['y'] = value
+    assert PrettyFormat(max_list_length=1, simple_cutoff=30)(value) == "{'x': [1, 2], 'y': {...}}"
+
+
+def test_max_list_length_shared_mappings():
+    lookups = 0
+
+    class Node(Mapping[str, Any]):
+        def __init__(self, child: Any):
+            self.child = child
+
+        def __getitem__(self, key: str) -> Any:
+            nonlocal lookups
+            lookups += 1
+            return self.child
+
+        def __iter__(self) -> Iterator[str]:
+            return iter(['a', 'b'])
+
+        def __len__(self):
+            return 2
+
+        def __repr__(self):
+            return 'node'
+
+    node: Any = 1
+    for _ in range(10):
+        node = Node(node)
+    assert PrettyFormat(max_list_length=1)(node) == 'node'
+    assert lookups == 20
 
 
 def test_set():

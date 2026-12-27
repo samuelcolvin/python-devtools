@@ -142,7 +142,7 @@ class PrettyFormat:
         if (
             len(value_repr) <= self._simple_cutoff
             and not isinstance(value, generator_types)
-            and not (self._max_list_length > 0 and self._has_long_list(value, set()))
+            and not (self._max_list_length > 0 and self._has_long_list(value))
         ):
             self._stream.write(value_repr)
         else:
@@ -154,19 +154,29 @@ class PrettyFormat:
 
             self._format_raw(value, value_repr, indent_current, indent_new)
 
-    def _has_long_list(self, value: Any, seen: set[int]) -> bool:
-        if id(value) in seen:
-            return False
-        seen.add(id(value))
-        if isinstance(value, dict):
-            items = cast('dict[Any, Any]', value).values()
-        elif isinstance(value, (list, tuple)):
-            items = cast('list[Any] | tuple[Any, ...]', value)
-            if isinstance(value, list) and len(items) > self._max_list_length:
+    def _has_long_list(self, value: Any) -> bool:
+        """
+        Whether a value contains a list that needs shortening, always False if it contains itself since only
+        `repr()` is safe then.
+        """
+        found = False
+
+        def is_acyclic(item: Any, parents: tuple[int, ...]) -> bool:
+            nonlocal found
+            children: Iterable[Any]
+            item_id = id(item)
+            if isinstance(item, (list, tuple)):
+                children = cast('list[Any] | tuple[Any, ...]', item)
+                found = found or (isinstance(item, list) and len(children) > self._max_list_length)
+            elif isinstance(item, (dict, LaxMapping)):
+                children = (v for _, v in cast('Mapping[Any, Any]', item).items())
+            else:
                 return True
-        else:
-            return False
-        return any(self._has_long_list(item, seen) for item in items)
+            if item_id in parents:
+                return False
+            return all(is_acyclic(child, (*parents, item_id)) for child in children)
+
+        return is_acyclic(value, ()) and found
 
     def _render_pretty(self, gen: Iterable[str | int | dict[str, Any]], indent: int) -> None:
         prefix = False

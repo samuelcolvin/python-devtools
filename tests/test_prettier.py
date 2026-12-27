@@ -2,7 +2,7 @@ import ast
 import os
 import string
 from collections import Counter, OrderedDict
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from importlib.util import find_spec
 from typing import Any, ClassVar, NamedTuple, cast
@@ -105,8 +105,43 @@ def test_max_list_length():
 def test_max_list_length_below_simple_cutoff():
     formatter = PrettyFormat(max_list_length=1, simple_cutoff=30)
     assert formatter([[1, 2]]) == '[\n    [\n        1,\n        ...,\n    ],\n]'
-    assert '...' in formatter({'x': ([1, 2],)})
+    assert formatter({'x': ([1, 2],)}) == (
+        "{\n    'x': (\n        [\n            1,\n            ...,\n        ],\n    ),\n}"
+    )
     assert formatter([[1]]) == '[[1]]'
+
+
+def test_max_list_length_compact_mapping():
+    class CompactMapping(Mapping[str, list[int]]):
+        def __getitem__(self, key: str) -> list[int]:
+            return {'x': [1, 2]}[key]
+
+        def __iter__(self) -> Iterator[str]:
+            return iter(['x'])
+
+        def __len__(self):
+            return 1
+
+        def __repr__(self):
+            return 'compact'
+
+    assert PrettyFormat(max_list_length=1)(CompactMapping()) == (
+        "<CompactMapping({\n    'x': [\n        1,\n        ...,\n    ],\n})>"
+    )
+
+
+def test_max_list_length_overridden_dict_values():
+    class CustomDict(dict[str, int]):
+        def values(self) -> Any:
+            raise RuntimeError('values should not be called')
+
+    assert PrettyFormat(max_list_length=1)(CustomDict(x=1)) == "{'x': 1}"
+
+
+def test_max_list_length_compact_cycle():
+    value: dict[str, Any] = {'x': [1, 2]}
+    value['y'] = value
+    assert PrettyFormat(max_list_length=1, simple_cutoff=30)(value) == "{'x': [1, 2], 'y': {...}}"
 
 
 def test_set():
